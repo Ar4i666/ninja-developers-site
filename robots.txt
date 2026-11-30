@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://ninja-developers.com/sitemap.xml
