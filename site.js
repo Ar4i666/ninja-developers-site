@@ -32,3 +32,14 @@
     var p=v.play();if(p&&p.catch)p.catch(function(){});
   });
 })();
+// On iPhone/iPad the App Store button goes first and becomes the main one; elsewhere Google Play stays first.
+(function(){
+  var ios=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  if(!ios)return;
+  document.querySelectorAll('[data-appstore]').forEach(function(a){
+    var p=a.parentNode.querySelector('[data-play]'),g=a.parentNode.querySelector('a[href*="play.google.com"]')||p;
+    if(!g)return;
+    g.parentNode.insertBefore(a,g);
+    if(g.classList.contains('primary')){g.classList.remove('primary');a.classList.add('primary')}
+  });
+})();
