@@ -1,0 +1,67 @@
+# Once a day calls the Edge Function keep-alive of the games server (Supabase Free pauses a project after 7 days without
+# activity; the function also makes the weekly backup, see backend/free-plan/RESTORE.md). The job fails (and GitHub mails the
+# repo owner) when the answer has no {"ok":true}, for example when the project is already paused: then restore it in the
+# Supabase Dashboard (Project → Restore). It also fails when the backup failed ("backup":"failed") or the newest backup is
+# more than 8 days old ("backup":"overdue"): see the function logs in Supabase and backend/free-plan/RESTORE.md.
+# Time: up to 5 tries of at most 100 s with 20/40/60/80 s between them, about 11 minutes at worst, inside timeout-minutes: 20.
+#
+# GitHub turns scheduled workflows off after 60 days without activity in a public repository. To avoid needing a commit,
+# the last step asks the GitHub API to enable this workflow again (PUT .../enable); doing so on every run is the known way to
+# reset that 60-day counter without commits (it needs only `actions: write`). If GitHub still turns the job off, it mails a
+# warning first; then press "Enable workflow" in the Actions tab, or push any commit. The pg_cron job in the database is the
+# second trigger meanwhile.
+name: keep-alive
+
+on:
+  schedule:
+    - cron: '17 3 * * *' # 03:17 UTC every day (08:17 in Oral)
+  workflow_dispatch:
+
+permissions:
+  actions: write # only for the re-enable step below
+  contents: read
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # the server address; after a move to another host change it here too
+      KEEP_ALIVE_URL: https://ksqyqtxdkznhsznsnnvl.supabase.co/functions/v1/keep-alive
+    steps:
+      - name: Call keep-alive
+        run: |
+          for i in 1 2 3 4 5; do
+            body=$(curl -sS --max-time 100 -X POST "$KEEP_ALIVE_URL" || true)
+            echo "try $i: $body"
+            if echo "$body" | grep -q '"ok":true'; then
+              if echo "$body" | grep -q '"backup":"failed"'; then
+                echo "::error::keep-alive is up, but the backup failed (see the function logs in Supabase)"
+                exit 1
+              fi
+              if echo "$body" | grep -q '"backup":"overdue"'; then
+                echo "::error::keep-alive is up, but the newest backup is more than 8 days old (the backup calls die or fail: see the function logs in Supabase and RESTORE.md)"
+                exit 1
+              fi
+              exit 0
+            fi
+            if [ $i -lt 5 ]; then sleep $((i * 20)); fi
+          done
+          echo "::error::keep-alive did not answer {\"ok\":true}. Is the Supabase project paused?"
+          exit 1
+
+  # a separate job, so that it runs even when the ping job fails, times out or is cancelled
+  keep-enabled:
+    needs: ping
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Keep this scheduled workflow enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keep-alive.yml/enable" || echo "::warning::could not re-enable the workflow"
